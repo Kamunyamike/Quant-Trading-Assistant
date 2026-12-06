@@ -8,8 +8,10 @@ that wires them to Streamlit caching and session state.
 from __future__ import annotations
 
 import time
+import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 import pandas as pd
@@ -26,6 +28,8 @@ from services.data_provider import MarketDataProvider
 from services.telegram_alerts import TelegramAlertService
 
 log = get_logger("state")
+_fallback_db_dir: Optional[tempfile.TemporaryDirectory] = None
+_database_warning: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- #
@@ -34,7 +38,29 @@ log = get_logger("state")
 @st.cache_resource(show_spinner=False)
 def get_db() -> Database:
     """Single shared database handle (tables auto-created)."""
-    return Database()
+    global _fallback_db_dir, _database_warning
+    try:
+        return Database()
+    except Exception as exc:
+        log.exception("Persistent database could not be initialised; using temporary storage")
+        try:
+            _fallback_db_dir = tempfile.TemporaryDirectory(prefix="xauusd_quant_assistant_")
+            fallback_path = Path(_fallback_db_dir.name) / "trading.db"
+            database = Database(fallback_path)
+        except Exception as fallback_exc:
+            log.exception("Temporary database fallback could not be initialised")
+            raise RuntimeError("Neither the configured nor temporary database is available.") \
+                from fallback_exc
+        _database_warning = (
+            f"Persistent database unavailable ({exc}). Using temporary storage; "
+            "journal and settings changes will be lost when this process exits."
+        )
+        return database
+
+
+def get_database_warning() -> Optional[str]:
+    """Return a warning when the app is using its temporary database fallback."""
+    return _database_warning
 
 
 def get_settings() -> AppSettings:

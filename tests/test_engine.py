@@ -19,6 +19,7 @@ from quant.risk import RiskCalculator
 from quant.sessions import current_session
 from quant.signals import BUY, SELL, SignalGenerator, confidence_label, setup_grade
 from services import data_provider as provider_mod
+from ui import state as state_mod
 
 
 @pytest.fixture(scope="module")
@@ -254,6 +255,30 @@ def test_database_migrates_v1_without_losing_trades(tmp_path):
     assert pd.isna(trades.iloc[0]["setup_grade"])
     assert db.claim_telegram_alert("signal-key")
     assert not db.claim_telegram_alert("signal-key")
+
+
+def test_database_initialization_uses_temporary_fallback(monkeypatch):
+    original_database = state_mod.Database
+    original_fallback_dir = state_mod._fallback_db_dir
+    original_warning = state_mod._database_warning
+
+    def database_with_unavailable_default(path=None):
+        if path is None:
+            raise OSError("database path is read-only")
+        return original_database(path)
+
+    monkeypatch.setattr(state_mod, "Database", database_with_unavailable_default)
+    state_mod.get_db.clear()
+    try:
+        db = state_mod.get_db()
+        assert db.path.exists()
+        assert "temporary storage" in state_mod.get_database_warning()
+    finally:
+        state_mod.get_db.clear()
+        if state_mod._fallback_db_dir is not None:
+            state_mod._fallback_db_dir.cleanup()
+        state_mod._fallback_db_dir = original_fallback_dir
+        state_mod._database_warning = original_warning
 
 
 def test_ml_dataset(tmp_path, sig_df):

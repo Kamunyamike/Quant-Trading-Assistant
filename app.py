@@ -14,7 +14,7 @@ from quant.logger import get_logger
 st.set_page_config(page_title="XAUUSD Quant Assistant", page_icon="🥇", layout="wide",
                    initial_sidebar_state="expanded")
 
-from ui.state import get_db, get_settings, refresh_data  # noqa: E402
+from ui.state import get_database_warning, get_db, get_settings, refresh_data  # noqa: E402
 from ui.styles import inject_css  # noqa: E402
 from views import (about, backtesting, dashboard, journal, risk_calculator,  # noqa: E402
                    settings_page, signals)
@@ -61,6 +61,8 @@ def main() -> None:
     inject_css()
     try:
         get_db()
+        if warning := get_database_warning():
+            st.warning(warning)
     except Exception as exc:
         log.exception("Database could not be initialised")
         st.error(f"Database could not be initialised: {exc}")

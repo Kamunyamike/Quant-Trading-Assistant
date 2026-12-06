@@ -13,6 +13,8 @@ os.environ.setdefault("XAUUSD_DB_PATH", str(Path(tempfile.mkdtemp()) / "app_test
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from quant.config import AppSettings  # noqa: E402
+from quant.data import DataUnavailableError, MarketDataProvider  # noqa: E402
+from ui.state import _analyze, _fetch_market  # noqa: E402
 
 APP = str(Path(__file__).resolve().parent.parent / "app.py")
 PAGES = ["📊 Dashboard", "🎯 Signals", "🧮 Risk Calculator", "🔁 Backtesting",
@@ -53,3 +55,24 @@ def test_backtest_button():
     assert not at.exception, at.exception
     assert not at.error, [e.value for e in at.error]
     assert any("Results" in m.value for m in at.markdown)
+
+
+@pytest.mark.parametrize("page", [
+    "📊 Dashboard", "🎯 Signals", "🧮 Risk Calculator", "🔁 Backtesting",
+])
+def test_market_data_failure_does_not_break_page(monkeypatch, page):
+    def unavailable(self, timeframe):
+        raise DataUnavailableError("No market data source is available.")
+
+    monkeypatch.setattr(MarketDataProvider, "get", unavailable)
+    _fetch_market.clear()
+    _analyze.clear()
+
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["settings"] = AppSettings()
+    at.session_state["nav"] = page
+    at.run()
+
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    assert any("Could not load market data" in warning.value for warning in at.warning)

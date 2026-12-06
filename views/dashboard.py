@@ -30,6 +30,10 @@ def _brief(a) -> str:
 def render(timeframe: str) -> None:
     st.title("Dashboard")
     a = load_analysis(timeframe)
+    if a is None:
+        st.info("Dashboard metrics require market data. You can still use the Journal, "
+                "Settings, and About pages.")
+        return
     if a.is_demo:
         demo_banner()
     snap, sig = a.snapshot, a.signal

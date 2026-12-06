@@ -13,7 +13,7 @@ def _apply_prefill(timeframe: str) -> None:
     """Seed widget values from a signal (button on Signals page) or the live signal."""
     pre = st.session_state.pop("risk_prefill", None)
     if pre is None and "rc_entry" not in st.session_state:
-        a = load_analysis(timeframe, stop_on_error=False)
+        a = load_analysis(timeframe)
         if a is not None:
             sig = a.signal
             if sig.is_trade:

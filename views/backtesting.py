@@ -24,6 +24,10 @@ def render(timeframe: str) -> None:
     st.title("Backtesting")
     settings = get_settings()
     a = load_analysis(timeframe)
+    if a is None:
+        st.info("Backtesting requires market data. Enable Demo mode in Settings to explore "
+                "the backtester without a live data source.")
+        return
     if a.is_demo:
         demo_banner()
 

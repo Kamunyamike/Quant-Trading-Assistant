@@ -126,7 +126,7 @@ streamlit run app.py
 
 The app opens at <http://localhost:8501>.
 
-**Run the tests:** `pip install pytest` then `pytest -q`.
+**Run the tests:** `pytest -q` (pytest is installed with `requirements.txt`).
 
 ---
 

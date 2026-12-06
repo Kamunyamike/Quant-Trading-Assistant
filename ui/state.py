@@ -95,7 +95,7 @@ class Analysis:
         return f"{self.source} ({self.symbol})"
 
 
-def load_analysis(timeframe: str, stop_on_error: bool = True) -> Optional[Analysis]:
+def load_analysis(timeframe: str) -> Optional[Analysis]:
     """Fetch data, run indicators and signals, log signals, update ML dataset."""
     settings = get_settings()
     ttl = max(int(settings.data.cache_ttl_seconds), 30)
@@ -104,17 +104,14 @@ def load_analysis(timeframe: str, stop_on_error: bool = True) -> Optional[Analys
             df, meta = _fetch_market(timeframe, asdict(settings.data), int(time.time() // ttl))
             sig_df = _analyze(df, timeframe, asdict(settings.strategy))
     except DataUnavailableError as exc:
-        st.error("**Could not load market data from any source.**\n\n"
+        st.warning("**Could not load market data from any source.**\n\n"
                  f"Details: {exc}\n\nCheck your internet connection, add an Alpha Vantage "
-                 "key in secrets, or enable Demo mode in Settings to explore the app.")
-        if stop_on_error:
-            st.stop()
+                 "key in secrets, or enable Demo mode in Settings to explore the app. "
+                 "Pages that do not need live data remain available.")
         return None
     except Exception as exc:
         log.exception("Analysis failed")
-        st.error(f"Analysis failed: {exc}")
-        if stop_on_error:
-            st.stop()
+        st.warning(f"Market analysis is temporarily unavailable: {exc}")
         return None
 
     forming = last_bar_is_incomplete(df, timeframe) and not meta["is_demo"]

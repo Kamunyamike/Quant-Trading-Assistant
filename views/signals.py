@@ -15,6 +15,15 @@ def render(timeframe: str) -> None:
     st.title("Signals")
     settings = get_settings()
     a = load_analysis(timeframe)
+    if a is None:
+        st.info("Signal analysis requires market data. You can still review previously "
+                "logged signals below.")
+        logged = get_db().get_signals()
+        if logged.empty:
+            st.write("No signals have been logged yet.")
+        else:
+            st.dataframe(logged, hide_index=True, width="stretch")
+        return
     if a.is_demo:
         demo_banner()
     sig = a.signal

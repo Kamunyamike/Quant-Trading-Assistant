@@ -62,6 +62,7 @@ def main() -> None:
     try:
         get_db()
     except Exception as exc:
+        log.exception("Database could not be initialised")
         st.error(f"Database could not be initialised: {exc}")
         st.stop()
     page, timeframe = sidebar()

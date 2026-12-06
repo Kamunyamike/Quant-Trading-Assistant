@@ -13,8 +13,9 @@ os.environ.setdefault("XAUUSD_DB_PATH", str(Path(tempfile.mkdtemp()) / "app_test
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from quant.config import AppSettings  # noqa: E402
-from quant.data import DataUnavailableError, MarketDataProvider  # noqa: E402
+from quant.data import DataUnavailableError  # noqa: E402
 from ui.state import _analyze, _fetch_market  # noqa: E402
+from services.data_provider import MarketDataProvider  # noqa: E402
 
 APP = str(Path(__file__).resolve().parent.parent / "app.py")
 PAGES = ["📊 Dashboard", "🎯 Signals", "🧮 Risk Calculator", "🔁 Backtesting",

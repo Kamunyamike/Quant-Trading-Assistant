@@ -146,12 +146,26 @@ class TechnicalAnalyzer:
     def _regime(out: pd.DataFrame) -> pd.Series:
         adx = out["adx"]
         trend = out["trend"]
-        base = np.select(
-            [(adx >= 25) & (trend == "Bullish"), (adx >= 25) & (trend == "Bearish"), adx < 20],
-            ["Trending Up", "Trending Down", "Ranging"], default="Transitional",
-        )
-        vol = out["volatility_score"].apply(classify_volatility)
-        return pd.Series(base, index=out.index) + " · " + vol + " volatility"
+        vol = out["volatility_score"]
+        prior_high = out["high"].shift(1).rolling(20, min_periods=20).max()
+        prior_low = out["low"].shift(1).rolling(20, min_periods=20).min()
+        breakout = ((out["close"] > prior_high) | (out["close"] < prior_low)) & (vol >= 70)
+        conditions = [
+            breakout,
+            vol >= 80,
+            vol <= 20,
+            (adx >= 25) & (trend == "Bullish"),
+            (adx >= 25) & (trend == "Bearish"),
+            adx < 20,
+        ]
+        labels = [
+            "Breakout Conditions", "High Volatility", "Low Volatility",
+            "Trending Bullish", "Trending Bearish", "Range Bound",
+        ]
+        base = pd.Series(np.select(conditions, labels, default="Range Bound"),
+                         index=out.index)
+        base.loc[adx.isna() | vol.isna()] = "Unknown"
+        return base
 
     # ------------------------------------------------------------------ #
     def snapshot(self, df_ind: pd.DataFrame) -> MarketSnapshot:

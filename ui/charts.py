@@ -226,9 +226,9 @@ def confidence_bars(components: dict, weights: dict) -> go.Figure:
                          text=[f"{e:.1f} / {m}" for e, m in zip(earned, maxes)],
                          textposition="outside", textfont=dict(color=t.TEXT),
                          hovertemplate="%{y}: %{x:.1f} pts<extra></extra>"))
-    _base_layout(fig, 260, "Confidence breakdown")
+    _base_layout(fig, max(260, 34 * len(names) + 60), "Confidence breakdown")
     fig.update_layout(barmode="overlay", showlegend=False, hovermode="closest",
-                      xaxis=dict(range=[0, 42], showspikes=False))
+                      xaxis=dict(range=[0, max(maxes, default=1) * 1.4], showspikes=False))
     fig.update_yaxes(side="left", autorange="reversed", showspikes=False)
     return fig
 

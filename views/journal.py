@@ -84,6 +84,15 @@ def _add_trade_form() -> None:
                     "target": target or None, "exit_price": exit_price or None,
                     "lot_size": lots or None, "result": result, "profit_loss": pnl,
                     "notes": notes, "emotion": emotion,
+                    "confidence": pre.get("confidence") if pre else None,
+                    "setup_grade": pre.get("setup_grade") if pre else None,
+                    "market_regime": pre.get("market_regime") if pre else None,
+                    "spread": pre.get("spread") if pre else None,
+                    "risk_reward": (
+                        pre.get("risk_reward") if pre else
+                        abs(target - entry) / abs(entry - stop) if target and stop != entry else None
+                    ),
+                    "source": pre.get("source") if pre else None,
                 })
                 st.session_state.jr_open = False
                 st.toast("Trade saved", icon="✅")
@@ -107,7 +116,7 @@ def _performance(df: pd.DataFrame) -> None:
     best = by_setup["sum"].idxmax()
     worst = by_setup["sum"].idxmin()
 
-    c = st.columns(6)
+    c = st.columns(7)
     with c[0]:
         kpi("Net P/L", money(closed["profit_loss"].sum()), f"{len(closed)} closed trades",
             badge="good" if closed["profit_loss"].sum() > 0 else "bad")
@@ -122,8 +131,32 @@ def _performance(df: pd.DataFrame) -> None:
     with c[4]:
         kpi("Best setup", best, money(by_setup.loc[best, "sum"]), badge="good")
     with c[5]:
+        a_plus = closed[closed["setup_grade"] == "A+"]
+        best_a_plus = (
+            a_plus.groupby("setup")["profit_loss"].sum().idxmax()
+            if not a_plus.empty else "No A+ results"
+        )
+        kpi("Best A+ setup", best_a_plus,
+            money(a_plus.groupby("setup")["profit_loss"].sum().max())
+            if not a_plus.empty else "—")
+    with c[6]:
         kpi("Worst setup", worst, money(by_setup.loc[worst, "sum"]),
             badge="bad" if by_setup.loc[worst, "sum"] < 0 else "neutral")
+
+    st.markdown("### Win rate by setup quality")
+    for column, title in (
+        ("setup_grade", "Setup grade"), ("market_regime", "Market regime"),
+        ("session", "Session"),
+    ):
+        grouped = closed.assign(
+            _group=closed[column].fillna("Unrated")
+        ).groupby("_group").agg(
+            trades=("trade_id", "size"),
+            win_rate=("profit_loss", lambda values: (values > 0).mean() * 100),
+            net_pnl=("profit_loss", "sum"),
+        )
+        with st.expander(title):
+            st.dataframe(grouped.round(2), width="stretch")
 
     closed["date"] = pd.to_datetime(closed["date"])
     monthly = closed.groupby(closed["date"].dt.to_period("M"))["profit_loss"].sum()
@@ -175,6 +208,9 @@ def render(timeframe: str) -> None:  # noqa: ARG001 - signature shared by all pa
                 "emotion": st.column_config.SelectboxColumn(options=EMOTIONS),
                 "session": st.column_config.SelectboxColumn(options=SESSIONS),
                 "profit_loss": st.column_config.NumberColumn("P/L ($)", format="%.2f"),
+                "confidence": st.column_config.NumberColumn("Confidence (%)", format="%.1f"),
+                "spread": st.column_config.NumberColumn("Spread ($)", format="%.2f"),
+                "risk_reward": st.column_config.NumberColumn("R:R", format="%.2f"),
             })
         c1, c2 = st.columns([1, 3])
         if c1.button("💾 Save edits", width="stretch"):

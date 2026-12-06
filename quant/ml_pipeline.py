@@ -25,16 +25,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import pandas as pd
 
 from quant.config import ML_DIR, ensure_dirs
 from quant.database import Database
 from quant.logger import get_logger
+from quant.signals import setup_grade
 
 log = get_logger("ml")
 
-FEATURE_COLUMNS = ["close", "ema_spread", "rsi", "atr", "adx", "price_change", "volume",
-                   "future_return", "horizon"]
+FEATURE_COLUMNS = [
+    "close", "ema_spread", "rsi", "atr", "adx", "price_change", "volume",
+    "signal_score", "setup_grade", "outcome", "future_return", "horizon",
+    "market_regime", "session", "data_source", "spread",
+]
 
 
 class MLDatasetBuilder:
@@ -48,7 +53,8 @@ class MLDatasetBuilder:
         self.db = db
         self.out_dir = Path(out_dir) if out_dir else ML_DIR
 
-    def build(self, df_ind: pd.DataFrame) -> pd.DataFrame:
+    def build(self, df_ind: pd.DataFrame, source: str = "unknown",
+              spread: Optional[float] = None) -> pd.DataFrame:
         """Return the feature table for an indicator DataFrame."""
         feats = pd.DataFrame(index=df_ind.index)
         feats["close"] = df_ind["close"]
@@ -61,7 +67,34 @@ class MLDatasetBuilder:
         feats["future_return"] = (df_ind["close"].shift(-self.horizon) / df_ind["close"]
                                   - 1) * 100
         feats["horizon"] = self.horizon
-        feats = feats.dropna()
+        if {"buy_conf", "sell_conf"} <= set(df_ind.columns):
+            buy_score = df_ind["buy_conf"]
+            sell_score = df_ind["sell_conf"]
+            feats["signal_score"] = pd.concat([buy_score, sell_score], axis=1).max(axis=1)
+            direction = pd.Series(
+                (buy_score >= sell_score).map({True: 1.0, False: -1.0}),
+                index=df_ind.index,
+            )
+        else:
+            feats["signal_score"] = 0.0
+            direction = pd.Series(1.0, index=df_ind.index)
+        feats["setup_grade"] = feats["signal_score"].map(setup_grade)
+        signed_return = feats["future_return"] * direction
+        feats["outcome"] = np.select(
+            [signed_return > 0, signed_return < 0],
+            ["Win", "Loss"], default="Flat",
+        )
+        feats["market_regime"] = df_ind.get(
+            "regime", pd.Series("Unknown", index=df_ind.index))
+        feats["session"] = df_ind.get(
+            "session", pd.Series("Unknown", index=df_ind.index))
+        feats["data_source"] = source
+        feats["spread"] = spread
+        required = [
+            "close", "ema_spread", "rsi", "atr", "adx", "price_change",
+            "future_return", "signal_score",
+        ]
+        feats = feats.dropna(subset=required)
         feats.index.name = "timestamp"
         return feats.round(6)
 
@@ -89,7 +122,8 @@ class MLDatasetBuilder:
         log.info("ML dataset saved: %s (%d rows)", path.name, len(combined))
         return path
 
-    def build_and_save(self, df_ind: pd.DataFrame, timeframe: str) -> pd.DataFrame:
-        feats = self.build(df_ind)
+    def build_and_save(self, df_ind: pd.DataFrame, timeframe: str,
+                       source: str = "unknown", spread: Optional[float] = None) -> pd.DataFrame:
+        feats = self.build(df_ind, source, spread)
         self.save(feats, timeframe)
         return feats

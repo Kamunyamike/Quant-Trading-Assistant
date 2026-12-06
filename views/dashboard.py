@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import streamlit as st
 
+from quant.config import get_secret
 from quant.sessions import current_session
 from ui import charts
-from ui.components import demo_banner, kpi, tone_for
-from ui.state import load_analysis
+from ui.components import demo_banner, kpi, signal_card, tone_for
+from ui.state import get_db, load_analysis
 
 
 def _brief(a) -> str:
@@ -28,53 +31,87 @@ def _brief(a) -> str:
 
 
 def render(timeframe: str) -> None:
-    st.title("Dashboard")
+    st.title("Decision Desk")
     a = load_analysis(timeframe)
     if a is None:
-        st.info("Dashboard metrics require market data. You can still use the Journal, "
-                "Settings, and About pages.")
+        st.info("Live market data is unavailable. The Journal, Settings, Risk Calculator, "
+                "and About pages remain available.")
         return
     if a.is_demo:
         demo_banner()
     snap, sig = a.snapshot, a.signal
     session = current_session()
+    signal_card(sig, a.source_label)
 
-    c1, c2, c3, c4, c5 = st.columns(5)
+    if a.source == "OANDA":
+        oanda_status = "Connected" if a.spread is not None else "Connected · spread unavailable"
+    elif get_secret("OANDA_API_KEY") and get_secret("OANDA_ACCOUNT_ID"):
+        oanda_status = "Unavailable · fallback active"
+    else:
+        oanda_status = "Not configured · fallback active"
+    spread_label = f"${a.spread:.2f}" if a.spread is not None else "Unavailable"
+    spread_badge = "good" if a.spread is not None and a.spread <= a.spread_limit else "warn"
+
+    c1, c2, c3, c4 = st.columns(4)
     with c1:
-        kpi("XAUUSD price", f"${snap.price:,.2f}",
-            f"{snap.change:+,.2f} ({snap.change_pct:+.2f}%) vs prev bar")
+        kpi("Current data source", a.source, a.symbol)
     with c2:
-        kpi("Market trend", snap.trend, snap.trend_strength, badge=tone_for(snap.trend))
+        kpi("OANDA status", oanda_status, a.note)
     with c3:
-        kpi("Volatility", snap.volatility, f"ATR ${snap.atr:,.2f} · pct {snap.volatility_score:.0f}",
-            badge={"Low": "neutral", "Moderate": "warn", "High": "bad"}.get(snap.volatility,
-                                                                            "neutral"))
+        kpi("Last refresh", a.fetched_at.strftime("%H:%M:%S UTC"))
     with c4:
-        kpi("Current session", session, "Live, DST-aware", badge=tone_for(session))
-    with c5:
-        tone = "good" if sig.signal_type == "BUY" else "bad" if sig.signal_type == "SELL" \
-            else "neutral"
-        if sig.is_trade:
-            sub = f"Confidence {sig.confidence:.0f}% ({sig.confidence_label})"
+        kpi("Current spread", spread_label, f"Maximum ${a.spread_limit:.2f}",
+            badge=spread_badge)
+
+    summary = get_db().get_signal_summary(
+        (datetime.now(timezone.utc) - timedelta(days=30)).isoformat())
+    last_signal = summary.get("last_signal")
+    if last_signal:
+        saved = get_db().get_signals(limit=1)
+        if not saved.empty:
+            row = saved.iloc[0]
+            last_signal_label = f"{row['signal']} · {row['bar_time']}"
         else:
-            nb, ns = sum(sig.buy_rules.values()), sum(sig.sell_rules.values())
-            sub = f"Buy {nb}/6 · Sell {ns}/6 rules met"
-        kpi("Signal status", sig.status, sub, badge=tone)
+            last_signal_label = str(last_signal)
+    else:
+        last_signal_label = "None logged"
+    last_a_plus = summary.get("last_a_plus")
+    days_since_a_plus = "Never"
+    if last_a_plus:
+        try:
+            last_a_plus_time = datetime.fromisoformat(last_a_plus)
+            if last_a_plus_time.tzinfo is None:
+                last_a_plus_time = last_a_plus_time.replace(tzinfo=timezone.utc)
+            days_since_a_plus = str(max(
+                0, (datetime.now(timezone.utc) - last_a_plus_time).days))
+        except ValueError:
+            days_since_a_plus = "Unknown"
+    a_plus_count = int(summary.get("a_plus_30d") or 0)
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        kpi("Current session", session, "DST-aware", badge=tone_for(session))
+    with c2:
+        kpi("Current regime", snap.regime, f"Trend {snap.trend} · ADX {snap.adx:.1f}")
+    with c3:
+        kpi("Last qualified signal", last_signal_label)
+    with c4:
+        kpi("A+ signals · last 30 days", str(a_plus_count),
+            f"Days since last A+: {days_since_a_plus}")
 
-    st.markdown("")
-    st.info(_brief(a), icon="🧭")
-
-    left, right = st.columns([3, 1])
-    with left:
-        bars = st.slider("Bars to display", 100, 800, 300, 50, key="dash_bars")
-        fig = charts.price_chart(a.sig_df, timeframe, bars=bars,
-                                 signal=sig if sig.is_trade else None)
-        st.plotly_chart(fig, width="stretch", config=charts.CONFIG)
-    with right:
-        st.subheader("Indicators")
-        st.markdown(f"""
+    with st.expander("Market context and chart", expanded=False):
+        st.info(_brief(a), icon="🧭")
+        left, right = st.columns([3, 1])
+        with left:
+            bars = st.slider("Bars to display", 100, 800, 300, 50, key="dash_bars")
+            fig = charts.price_chart(a.sig_df, timeframe, bars=bars,
+                                     signal=sig if sig.is_trade else None)
+            st.plotly_chart(fig, width="stretch", config=charts.CONFIG)
+        with right:
+            st.subheader("Indicators")
+            st.markdown(f"""
 | Metric | Value |
 |---|---|
+| Price | ${snap.price:,.2f} |
 | EMA50 | {snap.ema_fast:,.2f} |
 | EMA200 | {snap.ema_slow:,.2f} |
 | RSI14 | {snap.rsi:.1f} |
@@ -85,9 +122,7 @@ def render(timeframe: str) -> None:
 | Momentum | {snap.momentum_score:+.0f} / 100 |
 | Volatility score | {snap.volatility_score:.0f} / 100 |
 """)
-        st.subheader("Regime")
-        st.write(snap.regime)
-        st.caption(f"Data: {a.source_label} · fetched {a.fetched_at:%H:%M:%S} UTC"
-                   + (" · last bar still forming" if a.last_bar_forming else ""))
-        if a.note:
-            st.caption(a.note)
+            st.caption(f"Data: {a.source_label} · fetched {a.fetched_at:%H:%M:%S} UTC"
+                       + (" · last bar still forming" if a.last_bar_forming else ""))
+            if a.note:
+                st.caption(a.note)

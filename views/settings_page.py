@@ -8,7 +8,7 @@ import streamlit as st
 
 from quant.config import TIMEFRAMES, AppSettings, get_secret
 from quant.ml_pipeline import MLDatasetBuilder
-from ui.state import get_db, get_settings, save_settings
+from ui.state import get_db, get_settings, refresh_data, save_settings
 
 
 def render(timeframe: str) -> None:
@@ -16,16 +16,46 @@ def render(timeframe: str) -> None:
     current = get_settings()
     s = copy.deepcopy(current)
 
-    tab_data, tab_strat, tab_risk, tab_ml, tab_db = st.tabs(
-        ["Data source", "Strategy", "Risk & backtest", "ML dataset", "Database"])
+    tab_data, tab_strat, tab_risk, tab_alerts, tab_ml, tab_db = st.tabs(
+        ["Data source", "Strategy", "Risk & backtest", "Alerts", "ML dataset", "Database"])
 
     with tab_data:
+        st.markdown("**Provider priority:** OANDA → Alpha Vantage → Yahoo Finance")
+        s.data.oanda_environment = st.selectbox(
+            "OANDA environment", ["practice", "live"],
+            index=["practice", "live"].index(s.data.oanda_environment),
+            format_func=lambda value: value.title(),
+        )
+        st.caption("Credentials are read from Streamlit secrets/environment first. "
+                   "Session-only values below are never saved to SQLite.")
+        st.text_input(
+            "OANDA API Key", type="password", key="runtime_OANDA_API_KEY",
+            disabled=bool(get_secret("OANDA_API_KEY") and
+                          not st.session_state.get("runtime_OANDA_API_KEY")),
+        )
+        st.text_input(
+            "OANDA Account ID", type="password", key="runtime_OANDA_ACCOUNT_ID",
+            disabled=bool(get_secret("OANDA_ACCOUNT_ID") and
+                          not st.session_state.get("runtime_OANDA_ACCOUNT_ID")),
+        )
+        oanda_configured = bool(
+            get_secret("OANDA_API_KEY") and get_secret("OANDA_ACCOUNT_ID"))
+        st.caption(f"OANDA credentials: {'configured' if oanda_configured else 'missing'}")
+        if s.data.oanda_environment == "live":
+            st.warning("Live environment selected. The app only requests prices and candles; "
+                       "it never submits orders.")
+        if st.button("Refresh using current credentials", key="refresh_oanda_credentials"):
+            refresh_data()
+        s.data.max_spread = float(st.number_input(
+            "Maximum acceptable spread ($/oz)", min_value=0.01, max_value=10.0,
+            value=float(s.data.max_spread), step=0.05,
+        ))
         c1, c2 = st.columns(2)
         s.data.yahoo_symbol = c1.text_input(
-            "Yahoo Finance symbol", s.data.yahoo_symbol,
-            help="GC=F = COMEX gold futures (reliable). XAUUSD=X = spot (sometimes unavailable).")
-        s.data.fallback_yahoo_symbol = c2.text_input("Fallback Yahoo symbol",
-                                                     s.data.fallback_yahoo_symbol)
+            "Primary Yahoo fallback symbol", s.data.yahoo_symbol,
+            help="Yahoo is only used after OANDA and Alpha Vantage are unavailable.")
+        s.data.fallback_yahoo_symbol = c2.text_input(
+            "Secondary Yahoo fallback symbol", s.data.fallback_yahoo_symbol)
         s.data.use_alpha_vantage_fallback = st.checkbox(
             "Use Alpha Vantage as fallback", s.data.use_alpha_vantage_fallback)
         has_key = bool(get_secret("ALPHA_VANTAGE_API_KEY"))
@@ -72,8 +102,28 @@ def render(timeframe: str) -> None:
         c13, c14 = st.columns(2)
         st_.min_risk_reward = float(c13.number_input("Minimum R:R", 0.5, 10.0,
                                                      st_.min_risk_reward, 0.1))
-        st_.min_confidence = float(c14.slider("Minimum confidence for signals", 0, 100,
+        st_.min_confidence = float(c14.slider("Minimum confidence for signals", 80, 100,
                                               int(st_.min_confidence)))
+        st.markdown("**Confidence score weights · must total 100**")
+        weight_cols = st.columns(3)
+        weight_specs = (
+            ("trend_alignment", "Trend alignment"),
+            ("adx_strength", "ADX strength"),
+            ("momentum", "Momentum"),
+            ("pullback_quality", "Pullback quality"),
+            ("session_quality", "Session quality"),
+            ("spread_quality", "Spread quality"),
+        )
+        for index, (key, label) in enumerate(weight_specs):
+            st_.confidence_weights[key] = float(weight_cols[index % 3].number_input(
+                label, min_value=0.0, max_value=100.0,
+                value=float(st_.confidence_weights[key]), step=1.0,
+                key=f"confidence_weight_{key}",
+            ))
+        weights_valid = sum(st_.confidence_weights.values()) == 100
+        if not weights_valid:
+            st.warning(f"Confidence weights currently total "
+                       f"{sum(st_.confidence_weights.values()):g}; adjust them to total 100.")
         if st_.ema_fast >= st_.ema_slow:
             st.error("Fast EMA must be shorter than slow EMA.")
         if st_.stop_min_atr > st_.stop_max_atr:
@@ -102,6 +152,20 @@ def render(timeframe: str) -> None:
                                                0.25))
         b.spread = float(c9.number_input("Backtest spread ($/oz)", 0.0, 10.0, b.spread, 0.05))
         b.compounding = st.checkbox("Compounding", b.compounding)
+
+    with tab_alerts:
+        s.alerts.telegram_enabled = st.toggle(
+            "Enable Telegram alerts for qualified signals", s.alerts.telegram_enabled)
+        st.caption("Alerts are sent once per new qualified signal and never for suppressed "
+                   "setups. Credentials entered here live only for this Streamlit session.")
+        st.text_input("Telegram bot token", type="password",
+                      key="runtime_TELEGRAM_BOT_TOKEN")
+        st.text_input("Telegram chat ID", type="password",
+                      key="runtime_TELEGRAM_CHAT_ID")
+        token_configured = bool(get_secret("TELEGRAM_BOT_TOKEN"))
+        chat_configured = bool(get_secret("TELEGRAM_CHAT_ID"))
+        st.caption(f"Telegram bot token: {'configured' if token_configured else 'missing'} · "
+                   f"chat ID: {'configured' if chat_configured else 'missing'}")
 
     with tab_ml:
         st.markdown("The app saves a feature dataset automatically every time new bars "
@@ -142,8 +206,12 @@ def render(timeframe: str) -> None:
 
     st.divider()
     a, b, _ = st.columns([1, 1, 3])
-    valid = s.strategy.ema_fast < s.strategy.ema_slow and \
-        s.strategy.stop_min_atr <= s.strategy.stop_max_atr
+    valid = (
+        s.strategy.ema_fast < s.strategy.ema_slow
+        and s.strategy.stop_min_atr <= s.strategy.stop_max_atr
+        and weights_valid
+        and s.data.max_spread > 0
+    )
     if a.button("💾 Save settings", type="primary", disabled=not valid,
                 width="stretch"):
         save_settings(s)

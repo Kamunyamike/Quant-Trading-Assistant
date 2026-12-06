@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timezone
 
 import numpy as np
@@ -16,14 +17,16 @@ from quant.indicators import TechnicalAnalyzer
 from quant.ml_pipeline import MLDatasetBuilder
 from quant.risk import RiskCalculator
 from quant.sessions import current_session
-from quant.signals import BUY, SELL, SignalGenerator, confidence_label
+from quant.signals import BUY, SELL, SignalGenerator, confidence_label, setup_grade
+from services import data_provider as provider_mod
 
 
 @pytest.fixture(scope="module")
 def sig_df() -> pd.DataFrame:
     df = DemoDataSource().fetch("1h")
     s = StrategySettings()
-    return SignalGenerator(s).compute(TechnicalAnalyzer(s).compute(df), "1h")
+    return SignalGenerator(s).compute(
+        TechnicalAnalyzer(s).compute(df), "1h", spread=0.30, max_spread=0.80)
 
 
 def test_normalize_handles_multiindex_and_naive_index():
@@ -74,6 +77,49 @@ def test_confidence_bounds(sig_df):
     assert confidence_label(30) == "Weak"
     assert confidence_label(55) == "Medium"
     assert confidence_label(85) == "Strong"
+
+
+def test_confidence_components_sum_and_grade_thresholds(sig_df):
+    row = sig_df.iloc[-2]
+    assert sum(row[f"buy_c_{key}"] for key in SignalGenerator(StrategySettings()).weights) \
+        == pytest.approx(row["buy_conf"], abs=0.05)
+    assert setup_grade(90) == "A+"
+    assert setup_grade(85) == "A"
+    assert setup_grade(80) == "B"
+    assert setup_grade(79.9) == "Ignore"
+
+
+def test_signal_suppression_when_spread_is_missing_or_too_wide():
+    settings = StrategySettings()
+    indicators = TechnicalAnalyzer(settings).compute(DemoDataSource().fetch("1h"))
+    generator = SignalGenerator(settings)
+    acceptable = generator.compute(indicators, "1h", spread=0.30, max_spread=0.80)
+    excessive = generator.compute(indicators, "1h", spread=0.81, max_spread=0.80)
+    missing = generator.compute(indicators, "1h", spread=None, max_spread=0.80)
+
+    assert (acceptable["buy_signal"] | acceptable["sell_signal"]).any()
+    assert not (excessive["buy_signal"] | excessive["sell_signal"]).any()
+    assert not (missing["buy_signal"] | missing["sell_signal"]).any()
+    assert not excessive["spread_ok"].any()
+
+
+def test_regime_categories():
+    idx = pd.date_range("2025-01-01", periods=25, freq="h", tz="UTC")
+    base = pd.DataFrame({
+        "high": [10.0] * 25, "low": [9.0] * 25, "close": [9.5] * 25,
+        "adx": [30.0] * 25, "trend": ["Bullish"] * 25,
+        "volatility_score": [50.0] * 25,
+    }, index=idx)
+    regimes = TechnicalAnalyzer._regime(base)
+    assert regimes.iloc[-1] == "Trending Bullish"
+
+    base.loc[idx[-1], "close"] = 11
+    base.loc[idx[-1], "volatility_score"] = 90
+    assert TechnicalAnalyzer._regime(base).iloc[-1] == "Breakout Conditions"
+
+    base.loc[idx[-1], "close"] = 9.5
+    base.loc[idx[-1], "volatility_score"] = 10
+    assert TechnicalAnalyzer._regime(base).iloc[-1] == "Low Volatility"
 
 
 def test_latest_signal_consistent(sig_df):
@@ -172,13 +218,53 @@ def test_database_roundtrip(tmp_path):
     assert AppSettings.from_dict(db.load_settings("app")).strategy.ema_fast == 50
 
 
+def test_database_migrates_v1_without_losing_trades(tmp_path):
+    path = tmp_path / "v1.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript("""
+            CREATE TABLE trades (
+                trade_id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL,
+                signal TEXT NOT NULL, setup TEXT, session TEXT, entry REAL NOT NULL,
+                stop REAL NOT NULL, target REAL, exit_price REAL, lot_size REAL,
+                result TEXT, profit_loss REAL, notes TEXT, emotion TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO trades (date, signal, entry, stop, target, result, profit_loss)
+            VALUES ('2024-01-02', 'BUY', 2000, 1990, 2020, 'Open', 0);
+            CREATE TABLE signals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, bar_time TEXT NOT NULL,
+                timeframe TEXT NOT NULL, signal TEXT NOT NULL, entry REAL, stop REAL,
+                target REAL, risk_reward REAL, confidence REAL, reasoning TEXT,
+                source TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (bar_time, timeframe, signal)
+            );
+            CREATE TABLE ml_features (
+                timestamp TEXT NOT NULL, timeframe TEXT NOT NULL, close REAL,
+                ema_spread REAL, rsi REAL, atr REAL, adx REAL, price_change REAL,
+                volume REAL, future_return REAL, horizon INTEGER,
+                PRIMARY KEY (timestamp, timeframe)
+            );
+        """)
+
+    db = Database(path)
+
+    trades = db.get_trades()
+    assert len(trades) == 1
+    assert trades.iloc[0]["entry"] == 2000
+    assert pd.isna(trades.iloc[0]["setup_grade"])
+    assert db.claim_telegram_alert("signal-key")
+    assert not db.claim_telegram_alert("signal-key")
+
+
 def test_ml_dataset(tmp_path, sig_df):
     db = Database(tmp_path / "m.db")
     b = MLDatasetBuilder(horizon=12, db=db, out_dir=tmp_path)
     feats = b.build_and_save(sig_df, "1h")
     assert {"ema_spread", "rsi", "atr", "adx", "price_change", "volume",
             "future_return"} <= set(feats.columns)
-    assert not feats.isna().any().any()
+    assert not feats.drop(columns="spread").isna().any().any()
+    assert {"signal_score", "setup_grade", "outcome", "market_regime", "session",
+            "data_source", "spread"} <= set(feats.columns)
     # label = return 12 bars ahead, no look-ahead in features
     ts = feats.index[0]
     i = sig_df.index.get_loc(ts)
@@ -218,7 +304,11 @@ def test_yahoo_and_alpha_vantage_parsing(monkeypatch):
             return yf_frame
 
     monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker))
-    md = data_mod.MarketDataProvider(DataSettings()).get("1h")
+    monkeypatch.setattr(
+        provider_mod, "get_secret",
+        lambda name: "demo-key" if name == "ALPHA_VANTAGE_API_KEY" else None,
+    )
+    md = provider_mod.MarketDataProvider(DataSettings()).get("1h")
     assert md.symbol == "XAUUSD=X" and len(md.df) == 400
     assert str(md.df.index.tz) == "UTC"
 
@@ -238,7 +328,6 @@ def test_yahoo_and_alpha_vantage_parsing(monkeypatch):
             return {"Time Series FX (Daily)": series}
 
     monkeypatch.setattr(data_mod.requests, "get", lambda *a, **k: Resp())
-    monkeypatch.setattr(data_mod, "get_secret", lambda name: "demo-key")
-    md = data_mod.MarketDataProvider(DataSettings()).get("1d")
+    md = provider_mod.MarketDataProvider(DataSettings()).get("1d")
     assert md.source == "Alpha Vantage" and (md.df["volume"] == 0).all()
     assert md.df.index.is_monotonic_increasing

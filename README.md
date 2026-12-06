@@ -13,17 +13,19 @@ trade by hand.
 
 | Page | What it does |
 |---|---|
-| **Dashboard** | Live price, trend (Bullish/Bearish/Neutral), volatility (Low/Moderate/High), current session (Asian/London/New York, DST-aware), signal status, a plain-English market brief and an interactive chart |
+| **Dashboard** | Decision-first trade card, current source/status, spread, session and regime, signal history and an interactive chart |
 | **Signals** | Current BUY / SELL / NO TRADE with entry, stop, target, R:R, confidence and reasoning; a ✓/✗ checklist of every rule; confidence breakdown; signal history and a database log |
 | **Risk Calculator** | Account size + risk % → position size (oz), lot size, max loss, reward, R:R, with a step-by-step explanation. Pre-filled from the current signal |
-| **Backtesting** | Pick dates and run. Net profit, profit factor, win rate, Sharpe, max drawdown, average win/loss, expected value, trade count, equity curve, monthly returns heatmap, trades on the chart, trade log, CSV exports |
-| **Trade Journal** | SQLite journal (trade_id, date, signal, entry, stop, target, result, profit_loss, notes, emotion + setup, session, exit, lots). Win rate, average reward, best/worst setup, monthly performance, P/L by emotion and session, inline editing, CSV export/import |
-| **Settings** | Data source, strategy parameters, risk defaults, ML dataset, database maintenance |
+| **Backtesting** | Compare 80%, 85% and 90% confidence floors; profit factor, win rate, expectancy, drawdown, trade count and a historical threshold recommendation |
+| **Trade Journal** | SQLite journal with signal confidence, grade, regime, spread and session reporting, plus trade outcomes and CSV export/import |
+| **Settings** | OANDA environment, spread limit, confidence threshold and weights, optional Telegram alerts, data source, risk defaults, ML dataset and database maintenance |
 | **About** | Workflow, methodology and disclaimer |
 
-**Technical engine:** EMA50, EMA200, RSI14, ATR14, ADX14, plus trend strength,
-distance from moving averages (% and ATR), momentum score, volatility score and a
-market-regime detector.
+**Technical engine:** EMA50, EMA200, RSI14, ATR14, ADX14, plus momentum, volatility,
+session, spread and regime features. The default minimum confidence is 80%; setups
+below the configured floor are suppressed. Grades: A+ (90-100), A (85-89), B (80-84);
+below 80 is ignored. A qualified signal also requires a known spread at or below the
+configured limit (default $0.80/oz).
 
 **ML preparation:** every time new live bars load, a feature dataset (EMA spread,
 RSI, ATR, ADX, price change, volume, future return) is saved to
@@ -49,8 +51,9 @@ A signal fires **only when every rule passes** on the last *completed* bar.
 * **Stop:** beyond the 10-bar swing low/high + 0.25 ATR, kept between 1 and 3 ATR
 * **Target:** 3 ATR from entry (so R:R ≥ 2 requires a stop no wider than 1.5 ATR)
 
-**Confidence score (0–100):** trend alignment 30 · RSI alignment 20 · ADX strength 20 ·
-ATR volatility 15 · market session 15. 0–40 Weak, 40–70 Medium, 70–100 Strong.
+**Confidence score (0–100):** trend alignment 30 · ADX strength 20 · momentum 15 ·
+pullback quality 15 · session quality 10 · spread quality 10. Weights can be adjusted
+in Settings and must total 100.
 
 Every parameter can be changed on the Settings page.
 
@@ -71,7 +74,7 @@ xauusd-quant-assistant/
 ├── quant/                      # core engine (no Streamlit imports, fully testable)
 │   ├── config.py               # typed settings, paths, secrets access
 │   ├── logger.py               # logging setup
-│   ├── data.py                 # Yahoo → Alpha Vantage → (demo) data loader
+│   ├── data.py                 # Provider-neutral market data and fallback sources
 │   ├── indicators.py           # TechnicalAnalyzer: indicators + derived metrics
 │   ├── sessions.py             # DST-aware trading-session detection
 │   ├── signals.py              # SignalGenerator + confidence model
@@ -79,6 +82,10 @@ xauusd-quant-assistant/
 │   ├── backtest.py             # Backtester + performance metrics
 │   ├── database.py             # SQLite layer (tables auto-created)
 │   └── ml_pipeline.py          # MLDatasetBuilder
+├── services/
+│   ├── data_provider.py        # OANDA → Alpha Vantage → Yahoo provider facade
+│   ├── oanda_provider.py       # OANDA read-only candles and pricing
+│   └── telegram_alerts.py      # Optional qualified-signal alerts
 ├── ui/                         # Streamlit presentation layer
 │   ├── theme.py                # colour tokens
 │   ├── styles.py               # global CSS
@@ -99,11 +106,15 @@ xauusd-quant-assistant/
 ## Run locally
 
 Requires **Python 3.10 – 3.13** (3.11 recommended).
+Runtime dependencies are declared in `requirements.txt`: Streamlit 1.50+, pandas
+2.2+, NumPy 1.26+, Plotly 5.22+, yfinance 0.2.54+, `ta` 0.11+, and requests 2.31+.
+pytest 8.3+ is included for development and page smoke tests. Major upgrades are
+bounded to avoid unverified breaking changes.
 
 ```bash
 # 1. Get the code
-git clone https://github.com/<your-username>/xauusd-quant-assistant.git
-cd xauusd-quant-assistant
+git clone https://github.com/Kamunyamike/Quant-Trading-Assistant.git
+cd Quant-Trading-Assistant
 
 # 2. Create a virtual environment
 python -m venv .venv
@@ -115,10 +126,10 @@ source .venv/bin/activate
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. (Optional) add your Alpha Vantage key
+# 4. (Optional) configure credentials
 # Windows: copy .streamlit\secrets.toml.example .streamlit\secrets.toml
 # macOS/Linux: cp .streamlit/secrets.toml.example .streamlit/secrets.toml
-# then edit the file and paste your key
+# then add only the credentials you use (see below)
 
 # 5. Start the app
 streamlit run app.py
@@ -133,13 +144,9 @@ The app opens at <http://localhost:8501>.
 ## Put it on GitHub
 
 ```bash
-cd xauusd-quant-assistant
-git init
 git add .
-git commit -m "XAUUSD Quant Trading Assistant v1.0"
-git branch -M main
-git remote add origin https://github.com/<your-username>/xauusd-quant-assistant.git
-git push -u origin main
+git commit -m "Describe your changes"
+git push origin main
 ```
 
 `.gitignore` already excludes `secrets.toml`, the database and generated datasets.
@@ -158,9 +165,13 @@ Double-check that `.streamlit/secrets.toml` is **not** in `git status` before pu
    * **Secrets:** paste
      ```toml
      ALPHA_VANTAGE_API_KEY = "your-key"
+     OANDA_API_KEY = "your-oanda-api-token"
+     OANDA_ACCOUNT_ID = "your-oanda-account-id"
+     TELEGRAM_BOT_TOKEN = "your-telegram-bot-token"
+     TELEGRAM_CHAT_ID = "your-telegram-chat-id"
      ```
-     (optional - only needed for the fallback data source; free key at
-     <https://www.alphavantage.co/support/#api-key>)
+     All credentials are optional. OANDA is preferred; Alpha Vantage and Yahoo are
+     fallbacks. Telegram alerts are off by default and require enabling in Settings.
 6. Click **Deploy**. The first build takes a few minutes.
 
 To update the app later, just `git push`; Streamlit Cloud redeploys automatically.
@@ -182,10 +193,16 @@ Running locally keeps everything permanently in `data/trading.db`.
 
 | Priority | Source | Notes |
 |---|---|---|
-| 1 | Yahoo Finance `GC=F` | COMEX gold futures. Free, reliable, ~10–15 min delayed. Usually a few dollars **above** spot XAUUSD, so your broker's price will differ slightly |
-| 1b | Yahoo Finance `XAUUSD=X` | Spot, tried if `GC=F` fails (not always available) |
-| 2 | Alpha Vantage `XAU/USD` | Fallback; needs `ALPHA_VANTAGE_API_KEY`. Free tier is rate-limited and intraday FX may require a premium plan; daily data works on the free tier |
-| – | Demo mode | Synthetic prices for offline testing only. Off by default; a warning banner shows when it is on |
+| 1 | OANDA | Preferred source; configure API token and account ID. Select practice or live pricing environment in Settings. The app only reads candles/prices and never submits orders |
+| 2 | Alpha Vantage `XAU/USD` | Fallback; requires `ALPHA_VANTAGE_API_KEY`. Free tier is rate-limited; intraday availability may vary |
+| 3 | Yahoo Finance `GC=F`, then `XAUUSD=X` | Fallback only. Futures prices may differ from spot, and neither Yahoo nor Alpha Vantage provides a verified live spread |
+| – | Demo mode | Synthetic prices and spread for offline testing only. Explicitly enabled in Settings and marked in the app |
+
+Signals from Alpha Vantage or Yahoo data are suppressed unless a verified spread is
+available. They remain usable for charts and analysis; no spread-based trade
+recommendation or Telegram alert is generated without the spread check passing.
+OANDA practice is the default environment. Live mode still only reads market data.
+Do not place actual trades solely based on this application.
 
 Yahoo intraday history limits: **15m ≈ 60 days**, **1h / 4h ≈ 2 years**, daily = many years.
 The backtester clamps your date range to what is available and tells you.
@@ -214,7 +231,7 @@ Backtests are hypothetical. Slippage, swaps and commissions vary by broker.
 
 | Problem | Fix |
 |---|---|
-| "Could not load market data" | Yahoo may be rate-limiting. Wait a minute and press **Refresh data**, add an Alpha Vantage key, or try another symbol in Settings |
+| "Could not load market data" | Check OANDA credentials/environment, then Alpha Vantage key or Yahoo availability; press **Refresh data**. Enable Demo mode to explore without a provider |
 | No signals for days | Normal. The rules are strict on purpose. Check the rule checklist on the Signals page to see what is missing |
 | Journal disappeared on Streamlit Cloud | The cloud disk was reset. Import your last CSV backup |
 | `ModuleNotFoundError` | Activate your virtual environment and re-run `pip install -r requirements.txt` |

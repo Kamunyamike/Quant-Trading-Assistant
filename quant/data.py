@@ -1,14 +1,4 @@
-"""
-Market data retrieval.
-
-Priority:
-    1. Yahoo Finance (``yfinance``)  - primary symbol, then fallback symbol
-    2. Alpha Vantage (FX endpoints)  - requires ``ALPHA_VANTAGE_API_KEY`` secret
-    3. Demo data                     - synthetic, only when explicitly enabled
-
-All loaders return a DataFrame indexed by a tz-aware UTC ``DatetimeIndex``
-with columns ``open, high, low, close, volume``.
-"""
+"""Provider-independent market-data models, normalisation, and source adapters."""
 
 from __future__ import annotations
 
@@ -20,7 +10,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from quant.config import TIMEFRAMES, DataSettings, get_secret
+from quant.config import TIMEFRAMES
 from quant.logger import get_logger
 
 log = get_logger("data")
@@ -43,6 +33,7 @@ class MarketData:
     fetched_at: datetime
     is_demo: bool = False
     note: str = ""
+    spread: Optional[float] = None
 
 
 # --------------------------------------------------------------------------- #
@@ -190,60 +181,6 @@ class DemoDataSource:
 # --------------------------------------------------------------------------- #
 # Provider with fallback chain
 # --------------------------------------------------------------------------- #
-class MarketDataProvider:
-    """Fetches XAUUSD data with automatic fallback across sources."""
-
-    MIN_BARS = 250  # EMA200 needs a warm-up period
-
-    def __init__(self, settings: DataSettings) -> None:
-        self.settings = settings
-        self.yahoo = YahooFinanceSource()
-        self.alpha = AlphaVantageSource(get_secret("ALPHA_VANTAGE_API_KEY"))
-        self.demo = DemoDataSource()
-
-    def get(self, timeframe: str) -> MarketData:
-        """Return market data for ``timeframe`` using the fallback chain."""
-        if timeframe not in TIMEFRAMES:
-            raise ValueError(f"Unknown timeframe: {timeframe}")
-        now = datetime.now(timezone.utc)
-
-        if self.settings.demo_mode:
-            df = self.demo.fetch(timeframe)
-            return MarketData(df, self.demo.name, "DEMO", timeframe, now, is_demo=True,
-                              note="Synthetic prices - for testing only.")
-
-        errors: list[str] = []
-        symbols = [self.settings.yahoo_symbol]
-        if self.settings.fallback_yahoo_symbol and \
-                self.settings.fallback_yahoo_symbol != self.settings.yahoo_symbol:
-            symbols.append(self.settings.fallback_yahoo_symbol)
-
-        for sym in symbols:
-            try:
-                df = self.yahoo.fetch(sym, timeframe)
-                if len(df) >= self.MIN_BARS:
-                    note = ("COMEX gold futures - typically a few dollars above spot XAUUSD."
-                            if sym.upper() == "GC=F" else "")
-                    return MarketData(df, self.yahoo.name, sym, timeframe, now, note=note)
-                errors.append(f"Yahoo {sym}: only {len(df)} bars")
-            except Exception as exc:  # network, parsing, rate limit...
-                log.warning("Yahoo %s failed: %s", sym, exc)
-                errors.append(f"Yahoo {sym}: {exc}")
-
-        if self.settings.use_alpha_vantage_fallback:
-            try:
-                df = self.alpha.fetch(timeframe)
-                if len(df) >= self.MIN_BARS:
-                    return MarketData(df, self.alpha.name, "XAU/USD", timeframe, now,
-                                      note="Spot FX data from Alpha Vantage (no volume).")
-                errors.append(f"Alpha Vantage: only {len(df)} bars")
-            except Exception as exc:
-                log.warning("Alpha Vantage failed: %s", exc)
-                errors.append(f"Alpha Vantage: {exc}")
-
-        raise DataUnavailableError(" | ".join(errors) or "No data source available.")
-
-
 def filter_date_range(df: pd.DataFrame, start: Optional[datetime],
                       end: Optional[datetime]) -> Tuple[pd.DataFrame, str]:
     """Slice ``df`` to [start, end] and return a note if the range was clamped."""

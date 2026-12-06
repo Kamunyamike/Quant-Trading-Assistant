@@ -47,37 +47,51 @@ def money(x: Optional[float]) -> str:
 
 
 def signal_card(sig: Signal, source: str) -> None:
-    """Large card describing the current signal."""
+    """Render the decision-first trade verdict with levels and quality checks."""
     cls = "buy" if sig.signal_type == BUY else "sell" if sig.signal_type == SELL else ""
-    icon = "▲" if sig.signal_type == BUY else "▼" if sig.signal_type == SELL else "■"
-    conf_tone = {"Strong": "good", "Medium": "warn"}.get(sig.confidence_label, "neutral")
+    status = "VALID" if sig.is_trade else "NO TRADE"
+    status_tone = "good" if sig.is_trade else "neutral"
+    grade_tone = {"A+": "good", "A": "good", "B": "warn"}.get(sig.setup_grade, "neutral")
+    trend = html.escape(sig.bias.upper())
+    regime = html.escape(sig.regime)
     if sig.is_trade:
-        conf_html = (f'Confidence <span class="badge {conf_tone}">{sig.confidence:.0f}% '
-                     f'{sig.confidence_label}</span>')
-    else:
-        side = "buy" if sum(sig.buy_rules.values()) >= sum(sig.sell_rules.values()) \
-            else "sell"
-        rules = sig.buy_rules if side == "buy" else sig.sell_rules
-        conf_html = (f'<span class="badge neutral">Setup not valid · {side.upper()} side '
-                     f'{sum(rules.values())}/{len(rules)} rules</span>')
-    levels = ""
-    if sig.is_trade:
-        levels = (
+        zone = sig.entry_zone or (sig.entry or sig.price, sig.entry or sig.price)
+        details = (
             '<div class="levels">'
-            f'<div><span>Entry</span><b>{fmt_price(sig.entry)}</b></div>'
-            f'<div><span>Stop</span><b>{fmt_price(sig.stop)}</b></div>'
+            f'<div><span>Entry zone</span><b>{zone[0]:,.2f} - {zone[1]:,.2f}</b></div>'
+            f'<div><span>Stop loss</span><b>{fmt_price(sig.stop)}</b></div>'
             f'<div><span>Take profit</span><b>{fmt_price(sig.target)}</b></div>'
             f'<div><span>Risk : Reward</span><b>1 : {sig.risk_reward:.2f}</b></div>'
             '</div>'
         )
+        reason = sig.reasoning
+    else:
+        details = (
+            '<div class="levels">'
+            f'<div><span>Current confidence</span><b>{sig.confidence:.0f}%</b></div>'
+            f'<div><span>Minimum required</span><b>{sig.minimum_confidence:.0f}%</b></div>'
+            f'<div><span>Setup grade</span><b>{html.escape(sig.setup_grade)}</b></div>'
+            f'<div><span>Spread</span><b>{fmt_price(sig.spread)}</b></div>'
+            '</div>'
+        )
+        reason = sig.reasoning or "Market conditions are not good enough. Wait."
+    checklist = "".join(
+        f'<div class="rule"><span class="{"ok" if passed else "no"}">'
+        f'{"✓" if passed else "✗"}</span>{html.escape(name)}</div>'
+        for name, passed in sig.checklist.items()
+    )
     st.markdown(
         f'<div class="signal-card {cls}">'
-        f'<div class="title">{icon} {html.escape(sig.signal_type)}</div>'
-        f'<div class="meta">Bar closed {sig.timestamp:%Y-%m-%d %H:%M} UTC · '
-        f'{html.escape(sig.timeframe)} · {html.escape(source)} · '
-        f'{conf_html}</div>'
-        f'{levels}'
-        f'<p style="margin-top:14px">{html.escape(sig.reasoning)}</p>'
+        f'<div class="title">XAUUSD TRADE SIGNAL · '
+        f'<span class="badge {status_tone}">{status}</span></div>'
+        f'<div class="meta">Current trend: {trend} · Market regime: {regime} · '
+        f'{html.escape(sig.timeframe)} · {html.escape(source)}</div>'
+        f'{details}'
+        f'<p style="margin:12px 0 4px"><b>Confidence</b> {sig.confidence:.0f}% · '
+        f'<b>Setup grade</b> <span class="badge {grade_tone}">'
+        f'{html.escape(sig.setup_grade)}</span></p>'
+        f'<p style="margin:8px 0"><b>Reason</b> {html.escape(reason)}</p>'
+        f'<div class="signal-checklist">{checklist}</div>'
         '</div>',
         unsafe_allow_html=True,
     )

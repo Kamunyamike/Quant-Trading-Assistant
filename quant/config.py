@@ -23,12 +23,12 @@ ML_DIR: Path = DATA_DIR / "ml"
 DB_PATH: Path = Path(os.environ.get("XAUUSD_DB_PATH", DATA_DIR / "trading.db"))
 
 APP_NAME: str = "XAUUSD Quant Trading Assistant"
-APP_VERSION: str = "1.0.0"
+APP_VERSION: str = "2.0.0"
 
 # --------------------------------------------------------------------------- #
 # Timeframes
 # --------------------------------------------------------------------------- #
-# Yahoo Finance intraday limits: 15m -> last 60 days, 1h -> last 730 days.
+# Provider lookbacks. Yahoo intraday availability is more limited than OANDA.
 TIMEFRAMES: Dict[str, Dict[str, Any]] = {
     "15m": {"yf_interval": "15m", "lookback_days": 59, "resample": None,
             "minutes": 15, "av_interval": "15min", "label": "15 Minutes"},
@@ -40,6 +40,14 @@ TIMEFRAMES: Dict[str, Dict[str, Any]] = {
            "minutes": 1440, "av_interval": None, "label": "Daily"},
 }
 DEFAULT_TIMEFRAME: str = "1h"
+DEFAULT_CONFIDENCE_WEIGHTS: Dict[str, float] = {
+    "trend_alignment": 30.0,
+    "adx_strength": 20.0,
+    "momentum": 15.0,
+    "pullback_quality": 15.0,
+    "session_quality": 10.0,
+    "spread_quality": 10.0,
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -55,6 +63,8 @@ class DataSettings:
     demo_mode: bool = False             # synthetic data, for offline testing ONLY
     cache_ttl_seconds: int = 300
     display_timezone: str = "UTC"
+    oanda_environment: str = "practice"
+    max_spread: float = 0.80
 
 
 @dataclass
@@ -75,7 +85,9 @@ class StrategySettings:
     stop_max_atr: float = 3.0           # stop is never wider than this
     target_atr_mult: float = 3.0        # take-profit distance in ATR
     min_risk_reward: float = 2.0
-    min_confidence: float = 0.0         # optional extra filter (0 = disabled)
+    min_confidence: float = 80.0
+    confidence_weights: Dict[str, float] = field(
+        default_factory=lambda: DEFAULT_CONFIDENCE_WEIGHTS.copy())
     volatility_lookback: int = 100      # bars used for ATR percentile
 
 
@@ -111,6 +123,13 @@ class MLSettings:
 
 
 @dataclass
+class AlertSettings:
+    """Optional messaging integrations."""
+
+    telegram_enabled: bool = False
+
+
+@dataclass
 class AppSettings:
     """Root settings object."""
 
@@ -119,6 +138,7 @@ class AppSettings:
     risk: RiskSettings = field(default_factory=RiskSettings)
     backtest: BacktestSettings = field(default_factory=BacktestSettings)
     ml: MLSettings = field(default_factory=MLSettings)
+    alerts: AlertSettings = field(default_factory=AlertSettings)
     default_timeframe: str = DEFAULT_TIMEFRAME
 
     # ------------------------------------------------------------------ #
@@ -133,7 +153,7 @@ class AppSettings:
         settings = cls()
         section_types = {
             "data": DataSettings, "strategy": StrategySettings, "risk": RiskSettings,
-            "backtest": BacktestSettings, "ml": MLSettings,
+            "backtest": BacktestSettings, "ml": MLSettings, "alerts": AlertSettings,
         }
         for name, section_cls in section_types.items():
             section_raw = raw.get(name) or {}
@@ -142,7 +162,20 @@ class AppSettings:
                 if f.name in section_raw:
                     default_val = getattr(current, f.name)
                     try:
-                        value = type(default_val)(section_raw[f.name])
+                        raw_value = section_raw[f.name]
+                        if f.name == "confidence_weights" and isinstance(raw_value, dict):
+                            value = {
+                                key: float(raw_value.get(key, weight))
+                                for key, weight in DEFAULT_CONFIDENCE_WEIGHTS.items()
+                            }
+                        elif f.name == "min_confidence":
+                            value = min(100.0, max(80.0, float(raw_value)))
+                        elif f.name == "oanda_environment":
+                            value = str(raw_value).lower()
+                            if value not in {"practice", "live"}:
+                                value = default_val
+                        else:
+                            value = type(default_val)(raw_value)
                     except (TypeError, ValueError):
                         value = default_val
                     setattr(current, f.name, value)
@@ -164,15 +197,26 @@ def get_secret(name: str) -> Optional[str]:
     """
     try:
         import streamlit as st  # local import keeps core modules Streamlit-free
-
-        if name in st.secrets:
-            value = str(st.secrets[name]).strip()
-            if value:
-                return value
-    except Exception:  # secrets file absent or not running under Streamlit
-        pass
+    except ImportError:
+        st = None
+    if st is not None:
+        try:
+            if name in st.secrets:
+                value = str(st.secrets[name]).strip()
+                if value:
+                    return value
+        except Exception:  # secrets file absent or secret name is not configured
+            pass
     value = os.environ.get(name, "").strip()
-    return value or None
+    if value:
+        return value
+    if st is not None:
+        try:
+            value = str(st.session_state.get(f"runtime_{name}", "")).strip()
+            return value or None
+        except Exception:
+            pass
+    return None
 
 
 def ensure_dirs() -> None:

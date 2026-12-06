@@ -11,6 +11,8 @@ import streamlit as st
 from quant.backtest import Backtester
 from quant.config import TIMEFRAMES
 from quant.data import filter_date_range
+from quant.indicators import TechnicalAnalyzer
+from quant.signals import SignalGenerator
 from ui import charts
 from ui.components import demo_banner, kpi, money
 from ui.state import get_settings, load_analysis
@@ -54,8 +56,7 @@ def render(timeframe: str) -> None:
                                  value=float(bt.spread), step=0.05)
         max_bars = c6.number_input("Max bars in trade (0 = none)", min_value=0,
                                    value=int(bt.max_bars_in_trade), step=10)
-        min_conf = c7.slider("Min confidence filter", 0, 100,
-                             int(settings.strategy.min_confidence))
+        c7.markdown("**Confidence comparison**\n\n80% · 85% · 90%")
         compounding = c8.checkbox("Compounding", value=bool(bt.compounding))
         run = st.form_submit_button("▶ Run backtest", type="primary", width="stretch")
 
@@ -63,30 +64,92 @@ def render(timeframe: str) -> None:
         if start >= end:
             st.error("Start date must be before end date.")
             return
-        sliced, note = filter_date_range(a.closed_df, start, end)
+        historical_signals = SignalGenerator(settings.strategy).compute(
+            TechnicalAnalyzer(settings.strategy).compute(a.raw), timeframe,
+            spread=bt.spread, max_spread=settings.data.max_spread,
+        )
+        if a.last_bar_forming and len(historical_signals) > 1:
+            historical_signals = historical_signals.iloc[:-1]
+        sliced, note = filter_date_range(historical_signals, start, end)
         if note:
             st.warning(note)
         if len(sliced) < 10:
             st.error("Not enough bars in the selected range.")
             return
-        sliced = sliced.copy()
-        sliced["buy_signal"] = sliced["buy_all"] & (sliced["buy_conf"] >= min_conf)
-        sliced["sell_signal"] = sliced["sell_all"] & (sliced["sell_conf"] >= min_conf)
         cfg = replace(bt, initial_capital=capital, risk_percent=risk, spread=spread,
                       max_bars_in_trade=int(max_bars), compounding=compounding)
-        with st.spinner("Running backtest…"):
-            st.session_state.bt_result = Backtester(cfg).run(sliced)
-            st.session_state.bt_df = sliced
-            st.session_state.bt_meta = f"{timeframe} · {start} → {end} · {a.source_label}"
+        results, frames = {}, {}
+        with st.spinner("Comparing confidence thresholds…"):
+            for threshold in (80, 85, 90):
+                thresholded = sliced.copy()
+                thresholded["buy_signal"] = (
+                    thresholded["buy_all"] & thresholded["spread_ok"]
+                    & (thresholded["buy_conf"] >= threshold)
+                )
+                thresholded["sell_signal"] = (
+                    thresholded["sell_all"] & thresholded["spread_ok"]
+                    & (thresholded["sell_conf"] >= threshold)
+                )
+                results[threshold] = Backtester(cfg).run(thresholded)
+                frames[threshold] = thresholded
+        st.session_state.bt_results = results
+        st.session_state.bt_frames = frames
+        st.session_state.bt_meta = f"{timeframe} · {start} → {end} · {a.source_label}"
 
-    res = st.session_state.get("bt_result")
-    if res is None:
+    results = st.session_state.get("bt_results")
+    if not results:
         st.info("Choose a date range and press **Run backtest**. Indicators are computed on "
-                "the full history first, so EMA200 is already warmed up at your start date.")
+                "the full history first, so EMA200 is already warmed up at your start date. "
+                "The app compares 80%, 85%, and 90% confidence floors.")
         return
 
+    comparison = pd.DataFrame([
+        {
+            "Min confidence": threshold,
+            "Trades": result.metrics["number_of_trades"],
+            "Profit factor": _fmt_pf(result.metrics["profit_factor"]),
+            "Max drawdown": f"{result.metrics['max_drawdown_pct']:.2f}%",
+            "Win rate": f"{result.metrics['win_rate']:.1f}%",
+            "Expectancy": money(result.metrics["expected_value"]),
+        }
+        for threshold, result in results.items()
+    ]).set_index("Min confidence")
+    st.markdown("### Threshold comparison")
+    st.dataframe(comparison, width="stretch")
+    eligible = [
+        threshold for threshold, result in results.items()
+        if result.metrics["number_of_trades"] >= 10
+    ]
+    if eligible:
+        recommended = max(
+            eligible,
+            key=lambda threshold: (
+                results[threshold].metrics["expected_value"],
+                results[threshold].metrics["max_drawdown_pct"],
+                threshold,
+            ),
+        )
+        st.success(
+            f"Historical recommendation: {recommended}% confidence floor "
+            f"(at least 10 trades; based on expectancy and drawdown)."
+        )
+    else:
+        recommended = 80
+        st.warning("Too few trades to recommend a confidence floor. Extend the date range "
+                   "or verify the modeled spread before comparing thresholds.")
+
+    selected_threshold = st.selectbox(
+        "Detailed results for threshold",
+        [80, 85, 90],
+        index=[80, 85, 90].index(recommended),
+        format_func=lambda value: f"{value}% confidence",
+    )
+    res = results[selected_threshold]
+    st.session_state.bt_result = res
+    st.session_state.bt_df = st.session_state.bt_frames[selected_threshold]
     m = res.metrics
-    st.markdown(f"#### Results · {st.session_state.bt_meta}")
+    st.markdown(f"### Results · {selected_threshold}% confidence · "
+                f"{st.session_state.bt_meta}")
     r1 = st.columns(5)
     with r1[0]:
         kpi("Net profit", money(m["net_profit"]), f"{m['total_return_pct']:+.2f}% return",
@@ -125,7 +188,7 @@ def render(timeframe: str) -> None:
                         config=charts.CONFIG)
 
     st.markdown("#### Trades on chart")
-    df = st.session_state.bt_df
+    df = st.session_state.bt_frames[selected_threshold]
     bars = st.slider("Bars to display", 100, max(len(df), 101), min(len(df), 600), 50,
                      key="bt_bars")
     st.plotly_chart(charts.price_chart(df, timeframe, bars=bars, trades=res.trades,

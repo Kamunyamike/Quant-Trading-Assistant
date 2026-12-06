@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from quant.signals import WEIGHTS, SignalGenerator
+from quant.signals import SignalGenerator
 from ui import charts
 from ui.components import demo_banner, rule_checklist, signal_card
 from ui.state import get_db, get_settings, load_analysis
@@ -45,7 +45,10 @@ def render(timeframe: str) -> None:
         if st.button("📓 Log to journal", disabled=not sig.is_trade, width="stretch"):
             st.session_state.journal_prefill = {
                 "signal": sig.signal_type, "entry": sig.entry, "stop": sig.stop,
-                "target": sig.target, "session": str(a.closed_df["session"].iloc[-1])}
+                "target": sig.target, "session": str(a.closed_df["session"].iloc[-1]),
+                "confidence": sig.confidence, "setup_grade": sig.setup_grade,
+                "market_regime": sig.regime, "spread": sig.spread,
+                "risk_reward": sig.risk_reward, "source": a.source_label}
             st.session_state.pending_nav = "📓 Trade Journal"
             st.rerun()
 
@@ -56,7 +59,7 @@ def render(timeframe: str) -> None:
     with c2:
         rule_checklist("SELL rules", sig.sell_rules, gen.rule_labels("sell"))
     with c3:
-        st.plotly_chart(charts.confidence_bars(sig.components, WEIGHTS),
+        st.plotly_chart(charts.confidence_bars(sig.components, gen.weights),
                         width="stretch", config=charts.CONFIG)
         st.caption("0–40 Weak · 40–70 Medium · 70–100 Strong")
 
